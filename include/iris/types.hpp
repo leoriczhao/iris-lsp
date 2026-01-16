@@ -118,6 +118,95 @@ struct WorkspaceEdit {
     std::vector<std::pair<std::string, std::vector<TextEdit>>> changes;
 };
 
+// Semantic Tokens
+struct SemanticTokensLegend {
+    std::vector<std::string> tokenTypes;
+    std::vector<std::string> tokenModifiers;
+};
+
+struct SemanticTokens {
+    std::string resultId;
+    std::vector<uint32_t> data;  // encoded as [deltaLine, deltaStart, length, tokenType, tokenModifiers]
+};
+
+struct SemanticTokensEdit {
+    uint32_t start;
+    uint32_t deleteCount;
+    std::vector<uint32_t> data;
+};
+
+struct SemanticTokensDelta {
+    std::string resultId;
+    std::vector<SemanticTokensEdit> edits;
+};
+
+// Inlay Hints
+enum class InlayHintKind { Type = 1, Parameter = 2 };
+
+struct InlayHintLabelPart {
+    std::string value;
+    std::string tooltip;
+    Location location;
+};
+
+struct InlayHint {
+    Position position;
+    std::string label;
+    std::vector<InlayHintLabelPart> labelParts;
+    InlayHintKind kind = InlayHintKind::Type;
+    bool paddingLeft = false;
+    bool paddingRight = false;
+};
+
+// Code Lens
+struct CodeLens {
+    Range range;
+    std::string command;
+    std::string title;
+    std::string arguments;
+};
+
+// Folding Range
+enum class FoldingRangeKind { Comment, Imports, Region };
+
+struct FoldingRange {
+    int startLine;
+    int startCharacter = -1;
+    int endLine;
+    int endCharacter = -1;
+    std::string kind;
+};
+
+// Call Hierarchy
+struct CallHierarchyItem {
+    std::string name;
+    SymbolKind kind = SymbolKind::Function;
+    std::string detail;
+    std::string uri;
+    Range range;
+    Range selectionRange;
+};
+
+struct CallHierarchyIncomingCall {
+    CallHierarchyItem from;
+    std::vector<Range> fromRanges;
+};
+
+struct CallHierarchyOutgoingCall {
+    CallHierarchyItem to;
+    std::vector<Range> fromRanges;
+};
+
+// Type Hierarchy
+struct TypeHierarchyItem {
+    std::string name;
+    SymbolKind kind = SymbolKind::Class;
+    std::string detail;
+    std::string uri;
+    Range range;
+    Range selectionRange;
+};
+
 using DiagnosticsCallback = std::function<void(const std::string& uri, const std::vector<Diagnostic>&)>;
 using CompletionCallback = std::function<void(const std::vector<CompletionItem>&)>;
 using HoverCallback = std::function<void(const Hover&)>;
@@ -130,6 +219,19 @@ using FormattingCallback = std::function<void(const std::vector<TextEdit>&)>;
 using CodeActionCallback = std::function<void(const std::vector<CodeAction>&)>;
 using RenameCallback = std::function<void(const WorkspaceEdit&)>;
 using HighlightCallback = std::function<void(const std::vector<DocumentHighlight>&)>;
+using SemanticTokensCallback = std::function<void(const SemanticTokens&)>;
+using SemanticTokensDeltaCallback = std::function<void(const SemanticTokensDelta&)>;
+using SemanticTokensLegendCallback = std::function<void(const SemanticTokensLegend&)>;
+using InlayHintCallback = std::function<void(const std::vector<InlayHint>&)>;
+using CodeLensCallback = std::function<void(const std::vector<CodeLens>&)>;
+using FoldingRangeCallback = std::function<void(const std::vector<FoldingRange>&)>;
+using CallHierarchyPrepareCallback = std::function<void(const std::vector<CallHierarchyItem>&)>;
+using CallHierarchyIncomingCallback = std::function<void(const std::vector<CallHierarchyIncomingCall>&)>;
+using CallHierarchyOutgoingCallback = std::function<void(const std::vector<CallHierarchyOutgoingCall>&)>;
+using TypeHierarchyPrepareCallback = std::function<void(const std::vector<TypeHierarchyItem>&)>;
+using TypeHierarchyCallback = std::function<void(const std::vector<TypeHierarchyItem>&)>;
+using PrepareRenameCallback = std::function<void(const Range&, const std::string& placeholder)>;
+using ErrorCallback = std::function<void(int code, const std::string& message)>;
 
 struct IEditor {
     virtual ~IEditor() = default;

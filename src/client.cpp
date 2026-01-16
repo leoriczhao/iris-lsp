@@ -39,9 +39,12 @@ class ClientImpl : public Client {
     
     DiagnosticsCallback diag_cb;
     InitCallback init_cb;
+    ErrorCallback error_cb;
     std::string lang_id;
     std::string root;
     int doc_version = 0;
+    
+    std::unordered_map<int, bool> caps;
     
     void send(const std::string& data) {
         fprintf(to_server, "Content-Length: %zu\r\n\r\n%s", data.size(), data.c_str());
@@ -70,6 +73,11 @@ class ClientImpl : public Client {
                 auto j = json::parse(msg);
                 if (j.contains("id") && (j.contains("result") || j.contains("error"))) {
                     int64_t id = j["id"].get<int64_t>();
+                    if (j.contains("error") && error_cb) {
+                        int code = j["error"]["code"].get<int>();
+                        std::string message = j["error"]["message"].get<std::string>();
+                        error_cb(code, message);
+                    }
                     std::lock_guard<std::mutex> lock(mtx);
                     if (pending.count(id)) {
                         pending[id](j.contains("result") ? j["result"] : json(nullptr));
@@ -175,7 +183,31 @@ public:
             {"capabilities", {{"textDocument", json::object()}}}
         };
         
-        request("initialize", params, [this](const json&) {
+        request("initialize", params, [this](const json& result) {
+            if (!result.is_null() && result.contains("capabilities")) {
+                auto& c = result["capabilities"];
+                caps[(int)Capability::Completion] = c.contains("completionProvider");
+                caps[(int)Capability::Hover] = c.contains("hoverProvider");
+                caps[(int)Capability::Definition] = c.contains("definitionProvider");
+                caps[(int)Capability::Declaration] = c.contains("declarationProvider");
+                caps[(int)Capability::TypeDefinition] = c.contains("typeDefinitionProvider");
+                caps[(int)Capability::Implementation] = c.contains("implementationProvider");
+                caps[(int)Capability::References] = c.contains("referencesProvider");
+                caps[(int)Capability::DocumentHighlight] = c.contains("documentHighlightProvider");
+                caps[(int)Capability::DocumentSymbol] = c.contains("documentSymbolProvider");
+                caps[(int)Capability::WorkspaceSymbol] = c.contains("workspaceSymbolProvider");
+                caps[(int)Capability::CodeAction] = c.contains("codeActionProvider");
+                caps[(int)Capability::CodeLens] = c.contains("codeLensProvider");
+                caps[(int)Capability::Formatting] = c.contains("documentFormattingProvider");
+                caps[(int)Capability::RangeFormatting] = c.contains("documentRangeFormattingProvider");
+                caps[(int)Capability::Rename] = c.contains("renameProvider");
+                caps[(int)Capability::PrepareRename] = c.contains("renameProvider") && c["renameProvider"].is_object() && c["renameProvider"].contains("prepareProvider");
+                caps[(int)Capability::FoldingRange] = c.contains("foldingRangeProvider");
+                caps[(int)Capability::SemanticTokens] = c.contains("semanticTokensProvider");
+                caps[(int)Capability::InlayHint] = c.contains("inlayHintProvider");
+                caps[(int)Capability::CallHierarchy] = c.contains("callHierarchyProvider");
+                caps[(int)Capability::TypeHierarchy] = c.contains("typeHierarchyProvider");
+            }
             notify("initialized", json::object());
             if (init_cb) init_cb(true);
         });
@@ -473,6 +505,196 @@ public:
     
     void on_diagnostics(DiagnosticsCallback cb) override { diag_cb = std::move(cb); }
     void on_initialized(InitCallback cb) override { init_cb = std::move(cb); }
+    void on_error(ErrorCallback cb) override { error_cb = std::move(cb); }
+    
+    bool has(Capability cap) const override {
+        auto it = caps.find((int)cap);
+        return it != caps.end() && it->second;
+    }
+    
+    void request_declaration(const std::string& uri, Position pos, GotoCallback cb) override {
+        json params = {{"textDocument", make_text_doc(uri)}, {"position", make_position(pos)}};
+        request("textDocument/declaration", params, [this, cb](const json& result) {
+            std::vector<Location> locs;
+            if (result.is_array()) for (const auto& v : result) locs.push_back(parse_location(v));
+            else if (result.is_object() && result.contains("uri")) locs.push_back(parse_location(result));
+            if (cb) cb(locs);
+        });
+    }
+    
+    void request_type_definition(const std::string& uri, Position pos, GotoCallback cb) override {
+        json params = {{"textDocument", make_text_doc(uri)}, {"position", make_position(pos)}};
+        request("textDocument/typeDefinition", params, [this, cb](const json& result) {
+            std::vector<Location> locs;
+            if (result.is_array()) for (const auto& v : result) locs.push_back(parse_location(v));
+            else if (result.is_object() && result.contains("uri")) locs.push_back(parse_location(result));
+            if (cb) cb(locs);
+        });
+    }
+    
+    void request_implementation(const std::string& uri, Position pos, GotoCallback cb) override {
+        json params = {{"textDocument", make_text_doc(uri)}, {"position", make_position(pos)}};
+        request("textDocument/implementation", params, [this, cb](const json& result) {
+            std::vector<Location> locs;
+            if (result.is_array()) for (const auto& v : result) locs.push_back(parse_location(v));
+            else if (result.is_object() && result.contains("uri")) locs.push_back(parse_location(result));
+            if (cb) cb(locs);
+        });
+    }
+    
+    void request_semantic_tokens(const std::string& uri, SemanticTokensCallback cb) override {
+        json params = {{"textDocument", make_text_doc(uri)}};
+        request("textDocument/semanticTokens/full", params, [cb](const json& result) {
+            SemanticTokens st;
+            if (!result.is_null()) {
+                if (result.contains("resultId")) st.resultId = result["resultId"].get<std::string>();
+                if (result.contains("data")) {
+                    for (const auto& v : result["data"]) st.data.push_back(v.get<uint32_t>());
+                }
+            }
+            if (cb) cb(st);
+        });
+    }
+    
+    void request_semantic_tokens_delta(const std::string& uri, const std::string& previousResultId, SemanticTokensDeltaCallback cb) override {
+        json params = {{"textDocument", make_text_doc(uri)}, {"previousResultId", previousResultId}};
+        request("textDocument/semanticTokens/full/delta", params, [cb](const json& result) {
+            SemanticTokensDelta delta;
+            if (!result.is_null()) {
+                if (result.contains("resultId")) delta.resultId = result["resultId"].get<std::string>();
+                if (result.contains("edits")) {
+                    for (const auto& e : result["edits"]) {
+                        SemanticTokensEdit edit;
+                        edit.start = e["start"].get<uint32_t>();
+                        edit.deleteCount = e["deleteCount"].get<uint32_t>();
+                        if (e.contains("data")) {
+                            for (const auto& v : e["data"]) edit.data.push_back(v.get<uint32_t>());
+                        }
+                        delta.edits.push_back(edit);
+                    }
+                }
+            }
+            if (cb) cb(delta);
+        });
+    }
+    
+    void request_inlay_hint(const std::string& uri, Range range, InlayHintCallback cb) override {
+        json params = {{"textDocument", make_text_doc(uri)}, {"range", make_range(range)}};
+        request("textDocument/inlayHint", params, [cb](const json& result) {
+            std::vector<InlayHint> hints;
+            if (result.is_array()) {
+                for (const auto& h : result) {
+                    InlayHint hint;
+                    hint.position = {h["position"]["line"].get<int>(), h["position"]["character"].get<int>()};
+                    if (h["label"].is_string()) hint.label = h["label"].get<std::string>();
+                    if (h.contains("kind")) hint.kind = (InlayHintKind)h["kind"].get<int>();
+                    hints.push_back(hint);
+                }
+            }
+            if (cb) cb(hints);
+        });
+    }
+    
+    void request_code_lens(const std::string& uri, CodeLensCallback cb) override {
+        json params = {{"textDocument", make_text_doc(uri)}};
+        request("textDocument/codeLens", params, [this, cb](const json& result) {
+            std::vector<CodeLens> lenses;
+            if (result.is_array()) {
+                for (const auto& l : result) {
+                    CodeLens lens;
+                    lens.range = parse_range(l["range"]);
+                    if (l.contains("command")) {
+                        lens.title = l["command"]["title"].get<std::string>();
+                        lens.command = l["command"]["command"].get<std::string>();
+                    }
+                    lenses.push_back(lens);
+                }
+            }
+            if (cb) cb(lenses);
+        });
+    }
+    
+    void request_folding_range(const std::string& uri, FoldingRangeCallback cb) override {
+        json params = {{"textDocument", make_text_doc(uri)}};
+        request("textDocument/foldingRange", params, [cb](const json& result) {
+            std::vector<FoldingRange> ranges;
+            if (result.is_array()) {
+                for (const auto& r : result) {
+                    FoldingRange fr;
+                    fr.startLine = r["startLine"].get<int>();
+                    fr.endLine = r["endLine"].get<int>();
+                    ranges.push_back(fr);
+                }
+            }
+            if (cb) cb(ranges);
+        });
+    }
+    
+    void request_call_hierarchy_prepare(const std::string& uri, Position pos, CallHierarchyPrepareCallback cb) override {
+        json params = {{"textDocument", make_text_doc(uri)}, {"position", make_position(pos)}};
+        request("textDocument/prepareCallHierarchy", params, [this, cb](const json& result) {
+            std::vector<CallHierarchyItem> items;
+            if (result.is_array()) {
+                for (const auto& i : result) {
+                    CallHierarchyItem item;
+                    item.name = i["name"].get<std::string>();
+                    item.kind = (SymbolKind)i["kind"].get<int>();
+                    item.uri = i["uri"].get<std::string>();
+                    item.range = parse_range(i["range"]);
+                    item.selectionRange = parse_range(i["selectionRange"]);
+                    items.push_back(item);
+                }
+            }
+            if (cb) cb(items);
+        });
+    }
+    
+    void request_call_hierarchy_incoming(const CallHierarchyItem& item, CallHierarchyIncomingCallback cb) override {
+        (void)item; (void)cb;
+    }
+    
+    void request_call_hierarchy_outgoing(const CallHierarchyItem& item, CallHierarchyOutgoingCallback cb) override {
+        (void)item; (void)cb;
+    }
+    
+    void request_type_hierarchy_prepare(const std::string& uri, Position pos, TypeHierarchyPrepareCallback cb) override {
+        (void)uri; (void)pos; (void)cb;
+    }
+    
+    void request_type_hierarchy_supertypes(const TypeHierarchyItem& item, TypeHierarchyCallback cb) override {
+        (void)item; (void)cb;
+    }
+    
+    void request_type_hierarchy_subtypes(const TypeHierarchyItem& item, TypeHierarchyCallback cb) override {
+        (void)item; (void)cb;
+    }
+    
+    void request_prepare_rename(const std::string& uri, Position pos, PrepareRenameCallback cb) override {
+        json params = {{"textDocument", make_text_doc(uri)}, {"position", make_position(pos)}};
+        request("textDocument/prepareRename", params, [this, cb](const json& result) {
+            Range range = {};
+            std::string placeholder;
+            if (!result.is_null() && result.contains("range")) {
+                range = parse_range(result["range"]);
+                if (result.contains("placeholder")) placeholder = result["placeholder"].get<std::string>();
+            }
+            if (cb) cb(range, placeholder);
+        });
+    }
+    
+    void cancel_request(int64_t id) override {
+        notify("$/cancelRequest", {{"id", id}});
+    }
+    
+    void execute_command(const std::string& command, const std::string& arguments) override {
+        json args = arguments.empty() ? json::array() : json::parse(arguments, nullptr, false);
+        notify("workspace/executeCommand", {{"command", command}, {"arguments", args.is_discarded() ? json::array() : args}});
+    }
+    
+    void did_change_configuration(const std::string& settings) override {
+        json s = settings.empty() ? json::object() : json::parse(settings, nullptr, false);
+        notify("workspace/didChangeConfiguration", {{"settings", s.is_discarded() ? json::object() : s}});
+    }
 };
 
 std::unique_ptr<Client> Client::create(const Options& opts) {
